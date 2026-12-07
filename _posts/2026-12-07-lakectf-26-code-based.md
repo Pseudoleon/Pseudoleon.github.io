@@ -13,6 +13,48 @@ The write-up is structured in two parts: going over the prerequisites, and then 
 
 ## Problem statement
 
+The challenge source is all one, rather small Sage file (well, that and an accompanying output file). Here's the meat of it:
+
+```python
+q=65537
+F = GF(q)
+k=20
+n=k*k*2
+
+alpha=random.sample(list(F),k=n)
+while True:
+	beta=[F.random_element() for a in range(n)]
+	if 0 in beta:
+		continue
+	break
+assert(len(set(alpha))==len(alpha))
+
+Crs = codes.GeneralizedReedSolomonCode(alpha, k, beta)
+
+num=1
+denom=5
+
+samples=[]
+
+for _ in range(10):
+	c=Crs.random_element()
+	error=[int(secrets.randbelow(denom)<num)*F.random_element() for i in range(n)]
+	c=[a+b for (a,b) in zip(c,error)]
+	samples.append(c)
+
+F=open("output.py","w")
+F.write(f"{samples=}\n")
+
+G=Crs.generator_matrix()
+G=G.echelon_form()
+
+key=sha256(G)
+cipher=AES.new(key,AES.MODE_ECB)
+enc=cipher.encrypt(flag)
+F.write(f"enc=bytes.fromhex('{enc.hex()}')\n")
+F.close()
+```
+
 The challenge source is surprisingly short. To summarise it further, we instantiate a Generalised Reed-Solomon (GRS) error-correcting code. The generator matrix is kept secret from us, and it is our goal to recover it. To that end, 10 random messages are sampled and encoded. They are then modified such that 20% of their entries are errors. Under standard circumstances, you'd just correct the error knowing the code's generator matrix, and recover the messages. This is obviously not possible.
 
 Word salad? Maybe. But firstly, what the hell is a code?
@@ -38,7 +80,7 @@ I repeat myself a lot because I felt it's really important to be able to imagine
 
 #### Generalised Reed-Solomon Codes
 
-Reed-Solomon codes are a clever (and simple!) way of doing error correction. [The Wikipedia](https://en.wikipedia.org/wiki/Reed%E2%80%93Solomon_error_correction#Constructions_(encoding)) is a pretty good overview of how, exactly, it is represented, but in short, our messages are interpreted as polynomials of degree at most k-1. The encoding procedure is the evaluation of them on n different points (i.e., the alphas). Error-correction follows from interpolating evaluations such that the degree is not larger than k-1. Generalised Reed-Solomon codes just introduce the betas, a scalar that multiplies each column, so each evaluation is actually of the form $$f(\alpha_i) \beta_i$$. Reed-Solomon codes are also optimal in that they correct as much as is possible!
+Reed-Solomon codes are a clever (and simple!) way of doing error correction. [The Wikipedia](https://en.wikipedia.org/wiki/Reed%E2%80%93Solomon_error_correction#Constructions_(encoding)) is a pretty good overview of how, exactly, it is represented, but in short, our messages are interpreted as polynomials of degree at most $$k-1$$. The encoding procedure is the evaluation of them on n different points (i.e., the alphas). Error-correction follows from interpolating evaluations such that the degree is not larger than $$k-1$$. Generalised Reed-Solomon codes just introduce the betas, a scalar that multiplies each column, so each evaluation is actually of the form $$f(\alpha_i) \beta_i$$. Reed-Solomon codes are also optimal in that they correct as much as is possible!
 
 Now, we can interpret a GRS codeword as the evaluation of the message on a lot of evaluation points (alphas) all multiplied by various scalars (betas). Nice! Except some of our evaluations are going to be noisy/useless :v
 
@@ -59,7 +101,7 @@ The second approach is motivated by the intuition that it is probably not hard t
 
 Now I got to thinking: our issue is that our codewords have a lot of errors/noise, and also that we do not have many of them. Crucially, if we just had (a) more messages, and (b) less errors, we could reconstruct at least a part of $$G$$. And if we can reconstruct a part of $$G$$, i.e., recover some of the alphas and betas, we could recover the message polynomials. And if we can recover them, we can recover more of the alphas and betas, and eventually recover $$G$$. Probably. I didn't have any of that actually planned out, but something something linear algebra yeah we got this (<-- I do think this way of thinking is actually quite useful in CTFs, in that you isolate likely subproblems and just try solving those, even if it is not clear what to do after)
 
-Since GRS is linear, we can linearly combine codewords and remain in the code space, and get more that way. But what about the noise[^noise-error]? Well, it sucks. If you combine two codewords, and at least one of them is noisy on some evaluation point, then so will be their combination. So noise increases a lot the more you combine them. Okay, what if we just multiply a codeword by a scalar? That obviously leads to the same amount of noise, and gives us a new codeword! True! And that's when I actually thought about how we would go on about recovering a part of G, and realised I'd really like to have linearly independent codewords, so both approaches suck regardless :)
+Since GRS is linear, we can linearly combine codewords and remain in the code space, and get more that way. But what about the noise[^noise-error]? Well, it sucks. If you combine two codewords, and at least one of them is noisy on some evaluation point, then so will be their combination. So noise increases a lot the more you combine them. Okay, what if we just multiply a codeword by a scalar? That obviously leads to the same amount of noise, and gives us a new codeword! True! And that's when I actually thought about how we would go on about recovering a part of $$G$$, and realised I'd really like to have linearly independent codewords, so both approaches suck regardless :)
 
 [^noise-error]: The write-up uses noise and errors interchangeably if only because the author is lazy, but then so does the literature... I think it's that the information-theory folk like the mental model of a noisy chanel, while cryptographers prefer seeing it as injected errors, especially as those are something you can use to build code-based schemes. Regardless, if I had to suffer through it, who am I to make you miss out on the fun of it :)
 
@@ -156,7 +198,7 @@ This way, we can recover the columns we believe to be clean, i.e., error-free. A
 
 we have errors! nice! and, uh, can we use them?
 
-Well, let's reflect back on what can we actually do with this. For starters, we can now build $C^d$ (sub)spaces much better since we know exactly how to make valid codewords. So that's nice. Can we use this?
+Well, let's reflect back on what can we actually do with this. For starters, we can now build $$C^d$$ (sub)spaces much better since we know exactly how to make valid codewords. So that's nice. Can we use this?
 
 Recall the Sidelnikov-Shestakov attack mentioned much earlier, and how it needs clean codewords to recover $$G$$. Thing is, even knowing which entries in our original codewords are bad, we still cannot recover entire codewords in $$C$$! Not to mention that the S-S attack also requires us to have our codewords span a full-rank matrix. Ugh, a pain. This is two problems, and we actually have the exact tools to address this!
 
@@ -171,7 +213,7 @@ Yup! While the messages are obviously invariable, the alphas and betas are kinda
 
 #### victory lap, a.k.a. waiting on a 15 minute brute-force
 
-So, we have messages, and want to recover alphas. There's probably multiple approahes to this, but a simple one is to go alpha by alpha, evaluate all the message polynomials on it, divide them to cancel out the betas, and see if they result in what we expect them to be when we do the same via the values provided to us. Sometimes (well, often) this doesn't hold because an error messes it up. But we expect there to be at least two polynomials with error-free evaluations, ideally three or more. With an alpha recovered, it is easy to find the beta. A rough approach can be found below, coupled with precomputing the polynomial evaluations to speed things along (this barely helped).
+So, we have messages, and want to recover alphas. There are probably multiple approahes to this, but a simple one is to go alpha by alpha, evaluate all the message polynomials on it, divide them to cancel out the betas, and see if they result in what we expect them to be when we do the same via the values provided to us. Sometimes (well, often) this doesn't hold because an error messes it up. But we expect there to be at least two polynomials with error-free evaluations, ideally three or more. With an alpha recovered, it is easy to find the beta. A rough approach can be found below, coupled with precomputing the polynomial evaluations to speed things along (this barely helped).
 
 ```python
 LIMIT = 5
@@ -205,7 +247,7 @@ for idx in tqdm(range(n)):
             s.add(b)    
 ```
 
-If you're reading this, I'm curious if you had a better approach. After all the elegane of earlier, this brute force seemed almost primitive, given a glimpse of a bright future and then thrown back into the stone age. Cryptography's such a cruel mistress.
+If you're reading this, I'm curious if you had a better approach. After all the elegance of earlier, this brute force seemed almost primitive, given a glimpse of a bright future and then thrown back into the stone age. Cryptography's such a cruel mistress.
 <!-- TODO  -->
 
 ## Remarks
